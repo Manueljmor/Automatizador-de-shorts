@@ -1,0 +1,24 @@
+# Python
+venv/
+__pycache__/
+*.py[cod]
+
+# Entorno y credenciales
+.env
+.env.*
+!.env.example
+
+# Base de datos
+*.db
+*.sqlite
+*.sqlite3
+
+# Registros
+logs/
+*.log
+
+# Copias de seguridad
+backups/
+
+# Sistema
+.DS_Store
