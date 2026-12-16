@@ -1,12 +1,12 @@
+from urllib.parse import urlparse
 import json
 from database.sqlite.connection import get_connection
-
 
 def save_investigation(investigation):
     connection = get_connection()
 
     try:
-        connection.execute(
+        result = connection.execute(
             """
             INSERT INTO investigations (
                 topic,
@@ -27,6 +27,8 @@ def save_investigation(investigation):
         )
 
         connection.commit()
+
+        return result.lastrowid
 
     finally:
         connection.close()
@@ -142,6 +144,438 @@ def update_investigation_draft(investigation_id, draft):
 
         connection.commit()
         return result.rowcount > 0
+
+    finally:
+        connection.close()
+
+
+def save_research_source(investigation_id, source, extraction_status="completed"):
+
+    title = source.get("title")
+    url = source.get("url")
+    content = source.get("raw_content", "")
+
+    allowed_statuses = ["pending", "completed", "failed"]
+
+    if extraction_status not in allowed_statuses:
+        raise ValueError("Estado de extracción no válido.")
+
+    if not title or not url:
+        raise ValueError("La fuente necesita título y URL.")
+
+    domain = urlparse(url).netloc
+
+    connection = get_connection()
+
+    try:
+        investigation = connection.execute(
+            "SELECT id FROM investigations WHERE id = ?",
+            (investigation_id,)
+        ).fetchone()
+
+        if not investigation:
+            raise ValueError("La investigación no existe.")
+
+        connection.execute(
+            """
+            INSERT INTO research_sources (
+                investigation_id,
+                title,
+                url,
+                domain,
+                content,
+                extraction_status
+            )
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT (investigation_id, url)
+            DO UPDATE SET
+                title = excluded.title,
+                domain = excluded.domain,
+                content = excluded.content,
+                extraction_status = excluded.extraction_status
+            """,
+            (
+                investigation_id,
+                title,
+                url,
+                domain,
+                content,
+                extraction_status
+            )
+        )
+
+        connection.commit()
+
+        result = connection.execute(
+            """
+            SELECT id
+            FROM research_sources
+            WHERE investigation_id = ? AND url = ?
+            """,
+            (investigation_id, url)
+        ).fetchone()
+
+        return result["id"]
+
+    finally:
+        connection.close()
+
+
+def get_research_sources(investigation_id):
+
+    connection = get_connection()
+
+    try:
+        results = connection.execute(
+            """
+            SELECT *
+            FROM research_sources
+            WHERE investigation_id = ?
+            ORDER BY created_at DESC
+            """,
+            (investigation_id,)
+        ).fetchall()
+
+        return [dict(row) for row in results]
+
+    finally:
+        connection.close()
+
+
+def save_research_finding(investigation_id, claim, explanation=None):
+
+    if not isinstance(claim, str) or not claim.strip():
+        raise ValueError("La afirmación histórica no puede estar vacía.")
+
+    connection = get_connection()
+
+    try:
+        investigation = connection.execute(
+            "SELECT id FROM investigations WHERE id = ?",
+            (investigation_id,)
+        ).fetchone()
+
+        if not investigation:
+            raise ValueError("La investigación no existe.")
+
+        result = connection.execute(
+            """
+            INSERT INTO research_findings (
+                investigation_id,
+                claim,
+                explanation,
+                verification_status
+            )
+            VALUES (?, ?, ?, 'pending')
+            """,
+            (investigation_id, claim.strip(), explanation)
+        )
+
+        connection.commit()
+
+        return result.lastrowid
+
+    finally:
+        connection.close()
+
+
+def link_finding_source(
+    finding_id,
+    source_id,
+    evidence_excerpt,
+    relationship
+):
+
+    allowed_relationships = [
+        "supports",
+        "contradicts",
+        "context"
+    ]
+
+    if relationship not in allowed_relationships:
+        raise ValueError("Relación documental no válida.")
+
+    connection = get_connection()
+
+    try:
+        result = connection.execute(
+            """
+            SELECT
+                f.id AS finding_id,
+                s.id AS source_id
+            FROM research_findings f
+            JOIN research_sources s
+                ON s.investigation_id = f.investigation_id
+            WHERE f.id = ? AND s.id = ?
+            """,
+            (finding_id, source_id)
+        ).fetchone()
+
+        if not result:
+            raise ValueError(
+                "La afirmación y la fuente no pertenecen "
+                "a la misma investigación."
+            )
+
+        connection.execute(
+            """
+            INSERT INTO research_finding_sources (
+                finding_id,
+                source_id,
+                evidence_excerpt,
+                relationship
+            )
+            VALUES (?, ?, ?, ?)
+            """,
+            (
+                finding_id,
+                source_id,
+                evidence_excerpt,
+                relationship
+            )
+        )
+
+        connection.commit()
+
+        return True
+
+    finally:
+        connection.close()
+
+
+def get_finding_evidence(finding_id):
+
+    connection = get_connection()
+
+    try:
+        finding = connection.execute(
+            """
+            SELECT *
+            FROM research_findings
+            WHERE id = ?
+            """,
+            (finding_id,)
+        ).fetchone()
+
+        if not finding:
+            return None
+
+        evidence = connection.execute(
+            """
+            SELECT
+                rfs.id,
+                rfs.evidence_excerpt,
+                rfs.relationship,
+                rs.id AS source_id,
+                rs.title,
+                rs.url,
+                rs.domain,
+                rs.extraction_status
+            FROM research_finding_sources rfs
+            JOIN research_sources rs
+                ON rs.id = rfs.source_id
+            WHERE rfs.finding_id = ?
+            ORDER BY rfs.id
+            """,
+            (finding_id,)
+        ).fetchall()
+
+        result = dict(finding)
+        result["evidence"] = [dict(row) for row in evidence]
+
+        return result
+
+    finally:
+        connection.close()
+
+
+def save_document_chunk(
+    source_id,
+    chunk_index,
+    content,
+    summary=None,
+    processing_status="pending"
+):
+
+    allowed_statuses = ["pending", "completed", "failed"]
+
+    if processing_status not in allowed_statuses:
+        raise ValueError("Estado de procesamiento no válido.")
+
+    if not isinstance(content, str) or not content.strip():
+        raise ValueError("El contenido del fragmento está vacío.")
+
+    if chunk_index < 0:
+        raise ValueError("El índice del fragmento no es válido.")
+
+    connection = get_connection()
+
+    try:
+        source = connection.execute(
+            "SELECT id FROM research_sources WHERE id = ?",
+            (source_id,)
+        ).fetchone()
+
+        if not source:
+            raise ValueError("La fuente documental no existe.")
+
+        connection.execute(
+            """
+            INSERT INTO research_document_chunks (
+                source_id,
+                chunk_index,
+                content,
+                summary,
+                processing_status
+            )
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT (source_id, chunk_index)
+            DO UPDATE SET
+                content = excluded.content,
+                summary = excluded.summary,
+                processing_status = excluded.processing_status
+            """,
+            (
+                source_id,
+                chunk_index,
+                content,
+                summary,
+                processing_status
+            )
+        )
+
+        connection.commit()
+
+        result = connection.execute(
+            """
+            SELECT id
+            FROM research_document_chunks
+            WHERE source_id = ? AND chunk_index = ?
+            """,
+            (source_id, chunk_index)
+        ).fetchone()
+
+        return result["id"]
+
+    finally:
+        connection.close()
+
+
+def get_document_chunks(source_id):
+
+    connection = get_connection()
+
+    try:
+        results = connection.execute(
+            """
+            SELECT *
+            FROM research_document_chunks
+            WHERE source_id = ?
+            ORDER BY chunk_index
+            """,
+            (source_id,)
+        ).fetchall()
+
+        return [dict(row) for row in results]
+
+    finally:
+        connection.close()
+
+
+def save_document_summary(
+    investigation_id,
+    content,
+    summary_type,
+    source_id=None
+):
+
+    allowed_types = ["document", "investigation"]
+
+    if summary_type not in allowed_types:
+        raise ValueError("Tipo de resumen no válido.")
+
+    if not isinstance(content, str) or not content.strip():
+        raise ValueError("El resumen no puede estar vacío.")
+
+    connection = get_connection()
+
+    try:
+        investigation = connection.execute(
+            "SELECT id FROM investigations WHERE id = ?",
+            (investigation_id,)
+        ).fetchone()
+
+        if not investigation:
+            raise ValueError("La investigación no existe.")
+
+        if source_id is not None:
+
+            source = connection.execute(
+                """
+                SELECT id
+                FROM research_sources
+                WHERE id = ? AND investigation_id = ?
+                """,
+                (source_id, investigation_id)
+            ).fetchone()
+
+            if not source:
+                raise ValueError(
+                    "La fuente no pertenece a esta investigación."
+                )
+
+        if summary_type == "document" and source_id is None:
+            raise ValueError(
+                "Un resumen documental necesita una fuente."
+            )
+
+        if summary_type == "investigation" and source_id is not None:
+            raise ValueError(
+                "Un resumen de investigación no debe tener fuente individual."
+            )
+
+        result = connection.execute(
+            """
+            INSERT INTO research_document_summaries (
+                investigation_id,
+                source_id,
+                summary_type,
+                content
+            )
+            VALUES (?, ?, ?, ?)
+            """,
+            (
+                investigation_id,
+                source_id,
+                summary_type,
+                content.strip()
+            )
+        )
+
+        connection.commit()
+
+        return result.lastrowid
+
+    finally:
+        connection.close()
+
+
+def get_document_summaries(investigation_id):
+
+    connection = get_connection()
+
+    try:
+        results = connection.execute(
+            """
+            SELECT *
+            FROM research_document_summaries
+            WHERE investigation_id = ?
+            ORDER BY created_at
+            """,
+            (investigation_id,)
+        ).fetchall()
+
+        return [dict(row) for row in results]
 
     finally:
         connection.close()
