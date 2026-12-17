@@ -1,5 +1,5 @@
 from shared.document_processor import DocumentProcessor
-
+from database.sqlite.repository import update_investigation_status
 
 class ResearchWorkflow:
 
@@ -88,14 +88,15 @@ class ResearchWorkflow:
             )
         )
 
-        # 8. Completar investigación
-        self.research.complete_investigation(
-            investigation_id
+        # 8. Dejar investigación pendiente de aprobación humana
+        update_investigation_status(
+            investigation_id,
+            "researching"
         )
 
         return {
             "investigation_id": investigation_id,
             "summary": summary,
             "verification": verification_result,
-            "status": "completed"
+            "status": "awaiting_approval"
         }

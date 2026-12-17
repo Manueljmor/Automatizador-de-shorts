@@ -15,6 +15,7 @@ def initialize_database():
                 sources TEXT NOT NULL DEFAULT '[]',
                 findings TEXT NOT NULL DEFAULT '[]',
                 draft TEXT,
+                script TEXT,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         """)
@@ -28,6 +29,11 @@ def initialize_database():
         if "draft" not in column_names:
             connection.execute(
                 "ALTER TABLE investigations ADD COLUMN draft TEXT"
+            )
+
+        if "script" not in column_names:
+            connection.execute(
+                "ALTER TABLE investigations ADD COLUMN script TEXT"
             )
 
         connection.execute("""

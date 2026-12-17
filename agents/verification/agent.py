@@ -1,4 +1,5 @@
 import json
+import re
 
 from shared.ai_client import AIClient
 
@@ -10,6 +11,7 @@ from database.sqlite.repository import (
     link_finding_source,
     update_finding_verification_status
 )
+
 
 class VerificationAgent:
 
@@ -24,18 +26,17 @@ class VerificationAgent:
 
         if not investigation:
             raise ValueError("La investigación no existe.")
-        existing_findings = get_research_findings(investigation_id)
 
-        if existing_findings:
+        if get_research_findings(investigation_id):
             raise ValueError(
-                "La investigación ya tiene afirmaciones registradas. "
-                "No se repetirá el análisis automáticamente."
+                "La investigación ya contiene afirmaciones verificadas."
             )
 
         sources = get_research_sources(investigation_id)
 
         completed_sources = [
-            source for source in sources
+            source
+            for source in sources
             if source["extraction_status"] == "completed"
             and source["content"].strip()
         ]
@@ -53,77 +54,231 @@ class VerificationAgent:
             "status": "pending"
         }
 
-    def build_analysis_prompt(self, verification):
+    def build_evidence_catalog(self, verification):
 
-        documents = []
+        catalog = {}
+        evidence_id = 1
 
         for source in verification["sources"]:
 
-            documents.append({
-                "source_id": source["id"],
-                "title": source["title"],
-                "url": source["url"],
-                "content": source["content"]
-            })
+            content = source["content"]
+
+            paragraphs = [
+                paragraph.strip()
+                for paragraph in content.splitlines()
+                if paragraph.strip()
+            ]
+
+            for paragraph in paragraphs:
+
+                sentences = re.split(
+                    r'(?<=[.!?])\s+(?=[A-ZÁÉÍÓÚÜÑ0-9¿¡])',
+                    paragraph
+                )
+
+                current_sentences = []
+                current_words = 0
+
+                for sentence in sentences:
+
+                    sentence_words = len(sentence.split())
+
+                    if (
+                        current_sentences
+                        and current_words + sentence_words > 40
+                    ):
+                        fragment = " ".join(current_sentences)
+
+                        fragment_id = f"E{evidence_id:05d}"
+
+                        catalog[fragment_id] = {
+                            "source_id": source["id"],
+                            "title": source["title"],
+                            "domain": source.get("domain"),
+                            "text": fragment
+                        }
+
+                        evidence_id += 1
+                        current_sentences = []
+                        current_words = 0
+
+                    current_sentences.append(sentence)
+                    current_words += sentence_words
+
+                if current_sentences:
+
+                    fragment = " ".join(current_sentences)
+
+                    fragment_id = f"E{evidence_id:05d}"
+
+                    catalog[fragment_id] = {
+                        "source_id": source["id"],
+                        "title": source["title"],
+                        "domain": source.get("domain"),
+                        "text": fragment
+                    }
+
+                    evidence_id += 1
+
+        return catalog
+
+    def build_analysis_prompt(self, verification):
+
+        catalog = self.build_evidence_catalog(verification)
+
+        evidence_text = []
+
+        for fragment_id, fragment in catalog.items():
+
+            evidence_text.append(
+                f"ID: {fragment_id}\n"
+                f"FUENTE: {fragment['title']}\n"
+                f"DOMINIO: {fragment['domain']}\n"
+                f"TEXTO ORIGINAL: {fragment['text']}"
+            )
 
         prompt = f"""
-Actúa como analista documental especializado en historia.
+Actúa como analista documental especializado en historia militar.
 
-INVESTIGACIÓN:
-{verification["topic"]}
+OBJETIVO
 
-DOCUMENTACIÓN DISPONIBLE:
-{json.dumps(documents, ensure_ascii=False)}
+Identifica afirmaciones históricas concretas y verificables
+utilizando exclusivamente los documentos proporcionados.
 
-INSTRUCCIONES:
+No utilices conocimientos externos.
+No completes información ausente mediante inferencias.
 
-1. Identifica afirmaciones históricas concretas y verificables.
-2. Utiliza exclusivamente la documentación proporcionada.
-3. No inventes citas, datos ni identificadores de fuentes.
-4. Cada evidencia debe contener un fragmento literal del documento.
-5. Comprueba que cada fragmento respalda directamente la afirmación.
-6. No consideres el contexto general como prueba de una afirmación.
-7. Una evidencia supports debe respaldar explícitamente
-   todos los elementos relevantes de la afirmación.
-8. Si solo respalda una parte de una afirmación compuesta,
-   divide la afirmación en otras más concretas.
-9. Si el fragmento aporta contexto, pero no demuestra la afirmación,
-   utiliza context, nunca supports.
-10. Utiliza contradicts únicamente cuando el fragmento
-    contradiga directamente la afirmación.
-11. No atribuyas a una fuente información que no aparece
-    expresamente en su contenido.
-12. No confundas coincidencia temática con corroboración documental.
-13. Si no existe evidencia suficiente, devuelve la afirmación
-    sin evidencias.
-14. No declares una afirmación como históricamente verificada.
-15. Cada evidencia debe incluir un fragmento literal breve
-    y suficiente para justificar su clasificación.
-16. Utiliza JSON compacto, sin Markdown ni bloques de código.
-17. No incluyas comentarios ni explicaciones fuera del JSON.
-18. Mantén las afirmaciones y explicaciones concisas.
-19. Devuelve como máximo 8 afirmaciones históricas relevantes.
-20. Incluye como máximo 2 evidencias por afirmación.
-21. No repitas afirmaciones equivalentes.
-22. Cierra correctamente todas las cadenas, listas y objetos JSON.
+FASE 1. ANÁLISIS DOCUMENTAL
 
-Devuelve exclusivamente JSON válido con esta estructura:
+1. Examina individualmente los fragmentos de todas las fuentes.
+2. Identifica fechas, lugares, protagonistas, unidades,
+   acontecimientos, cifras, desarrollo y consecuencias.
+3. Distingue claramente los hechos documentados de las interpretaciones.
+4. Conserva la procedencia de cada evidencia.
+5. No inventes información ni completes datos ausentes.
+
+FASE 2. FORMULACIÓN DE AFIRMACIONES
+
+1. Cada afirmación debe expresar un único hecho histórico verificable.
+2. No combines fechas, cifras, protagonistas, causas o consecuencias
+   diferentes en una misma afirmación.
+3. Divide las afirmaciones cuando sus elementos puedan verificarse
+   independientemente.
+4. Evita afirmaciones vagas, generales o redundantes.
+5. No introduzcas relaciones causales que las fuentes no demuestren.
+6. No conviertas una interpretación en un hecho demostrado.
+7. No formules afirmaciones más amplias que la evidencia disponible.
+8. Máximo 8 afirmaciones.
+
+Ejemplo INCORRECTO:
+
+"La flota británica tenía 27 navíos, Nelson rompió la línea enemiga
+y consiguió una victoria decisiva."
+
+Ejemplos CORRECTOS:
+
+"La flota británica estaba compuesta por 27 navíos."
+
+"Nelson empleó la táctica de romper la línea enemiga."
+
+"La batalla terminó con una victoria británica."
+
+Cada afirmación debe verificarse por separado.
+
+FASE 3. SELECCIÓN DE EVIDENCIAS
+
+Cada evidencia debe incluir:
+
+- fragment_id: identificador exacto de un fragmento proporcionado.
+- relationship: relación documental con la afirmación.
+
+RELACIONES PERMITIDAS
+
+supports:
+El fragmento demuestra directamente el hecho expresado
+en la afirmación.
+
+context:
+El fragmento aporta contexto, pero no demuestra directamente
+la afirmación.
+
+contradicts:
+El fragmento contradice directamente la afirmación.
+
+REGLAS OBLIGATORIAS
+
+1. Selecciona únicamente identificadores existentes.
+2. No inventes identificadores.
+3. No reproduzcas citas ni redactes extractos.
+4. No combines fragmentos diferentes.
+5. Comprueba que cada fragmento respalda la afirmación concreta.
+6. Una evidencia que solo respalda una parte de una afirmación
+   no permite clasificarla como supports.
+7. No utilices supports por similitud temática.
+8. No marques contradicts por ausencia de información.
+9. No presentes varias evidencias de un mismo documento como
+   fuentes independientes.
+10. Máximo 2 evidencias por afirmación.
+11. Si no existe evidencia suficiente, omite la afirmación.
+12. No fuerces la utilización de todas las fuentes.
+
+FASE 4. CORROBORACIÓN
+
+1. Una afirmación solo debe considerarse respaldada por varias fuentes
+   cuando cada una aporta evidencia directa del mismo hecho.
+2. Los fragmentos deben proceder de documentos diferentes.
+3. Dos fragmentos del mismo dominio no constituyen dos fuentes
+   independientes por sí solos.
+4. No confundas coincidencia temática con corroboración.
+5. Si solo existe una fuente adecuada, no inventes una segunda.
+6. Si las fuentes discrepan, conserva la discrepancia.
+
+FASE 5. CONTROL DE CALIDAD
+
+Antes de responder:
+
+1. Comprueba cada afirmación individualmente.
+2. Identifica todos los elementos que contiene.
+3. Comprueba que las evidencias respaldan cada uno de esos elementos.
+4. Divide cualquier afirmación que contenga hechos independientes.
+5. Comprueba que cada identificador existe.
+6. Comprueba que las relaciones documentales son correctas.
+7. No añadas fechas, cifras, nombres o relaciones causales
+   que no estén respaldados.
+8. Si una afirmación no puede verificarse, omítela.
+9. Prioriza precisión documental frente a cantidad de afirmaciones.
+
+FRAGMENTOS DOCUMENTALES
+
+{chr(10).join(evidence_text)}
+
+RESTRICCIONES DE SALIDA
+
+- Máximo 8 afirmaciones.
+- Máximo 2 evidencias por afirmación.
+- JSON válido.
+- Sin Markdown.
+- Sin explicaciones fuera del JSON.
+- Sin campos adicionales.
+
+ESTRUCTURA OBLIGATORIA
 
 {{
     "findings": [
         {{
-            "claim": "Afirmación histórica",
-            "explanation": "Explicación",
+            "claim": "Una única afirmación histórica verificable",
+            "explanation": "Explicación breve",
             "evidence": [
                 {{
-                    "source_id": 1,
-                    "excerpt": "Fragmento literal",
+                    "fragment_id": "E00001",
                     "relationship": "supports"
                 }}
             ]
         }}
     ]
 }}
+
+Devuelve exclusivamente el objeto JSON.
 """
 
         return prompt
@@ -135,7 +290,9 @@ Devuelve exclusivamente JSON válido con esta estructura:
         try:
             data = json.loads(response)
         except (TypeError, json.JSONDecodeError):
-            raise ValueError("La respuesta de verificación no contiene JSON válido.")
+            raise ValueError(
+                "La respuesta de verificación no contiene JSON válido."
+            )
 
         if not isinstance(data, dict):
             raise ValueError("La respuesta JSON debe ser un objeto.")
@@ -144,6 +301,13 @@ Devuelve exclusivamente JSON válido con esta estructura:
 
         if not isinstance(findings, list):
             raise ValueError("El campo findings debe ser una lista.")
+
+        if len(findings) > 8:
+            raise ValueError(
+                "La respuesta supera el máximo de 8 afirmaciones."
+            )
+
+        catalog = self.build_evidence_catalog(verification)
 
         sources = {
             source["id"]: source
@@ -170,25 +334,29 @@ Devuelve exclusivamente JSON válido con esta estructura:
             if not isinstance(evidence, list):
                 raise ValueError("Las evidencias deben estar en una lista.")
 
+            if len(evidence) > 2:
+                raise ValueError(
+                    "Una afirmación supera el máximo de 2 evidencias."
+                )
+
             valid_evidence = []
+            used_ids = set()
 
             for item in evidence:
 
                 if not isinstance(item, dict):
                     continue
 
-                source_id = item.get("source_id")
-                excerpt = item.get("excerpt")
+                fragment_id = item.get("fragment_id")
                 relationship = item.get("relationship")
 
-                if (
-                    not isinstance(source_id, int)
-                    or isinstance(source_id, bool)
-                    or source_id not in sources
-                ):
+                if not isinstance(fragment_id, str):
                     continue
 
-                if not isinstance(excerpt, str) or not excerpt.strip():
+                if fragment_id not in catalog:
+                    continue
+
+                if fragment_id in used_ids:
                     continue
 
                 if relationship not in (
@@ -198,14 +366,15 @@ Devuelve exclusivamente JSON válido con esta estructura:
                 ):
                     continue
 
-                if excerpt not in sources[source_id]["content"]:
-                    continue
+                fragment = catalog[fragment_id]
 
                 valid_evidence.append({
-                    "source_id": source_id,
-                    "excerpt": excerpt,
+                    "source_id": fragment["source_id"],
+                    "excerpt": fragment["text"],
                     "relationship": relationship
                 })
+
+                used_ids.add(fragment_id)
 
             relationships = {
                 item["relationship"]

@@ -148,6 +148,28 @@ def update_investigation_draft(investigation_id, draft):
     finally:
         connection.close()
 
+def update_investigation_script(investigation_id, script):
+    if not isinstance(script, str) or not script.strip():
+        raise ValueError("El guion no puede estar vacío.")
+
+    connection = get_connection()
+
+    try:
+        cursor = connection.execute(
+            """
+            UPDATE investigations
+            SET script = ?
+            WHERE id = ?
+            """,
+            (script, investigation_id)
+        )
+
+        connection.commit()
+
+        return cursor.rowcount > 0
+
+    finally:
+        connection.close()
 
 def save_research_source(investigation_id, source, extraction_status="completed"):
 
