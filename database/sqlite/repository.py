@@ -278,6 +278,59 @@ def save_research_finding(investigation_id, claim, explanation=None):
     finally:
         connection.close()
 
+def update_finding_verification_status(finding_id, new_status):
+
+    allowed_statuses = [
+        "pending",
+        "corroborated",
+        "disputed",
+        "unverified"
+    ]
+
+    if new_status not in allowed_statuses:
+        raise ValueError("Estado de verificación no válido.")
+
+    connection = get_connection()
+
+    try:
+        result = connection.execute(
+            """
+            UPDATE research_findings
+            SET verification_status = ?
+            WHERE id = ?
+            """,
+            (new_status, finding_id)
+        )
+
+        if result.rowcount == 0:
+            raise ValueError("La afirmación no existe.")
+
+        connection.commit()
+
+        return True
+
+    finally:
+        connection.close()
+
+def get_research_findings(investigation_id):
+
+    connection = get_connection()
+
+    try:
+        results = connection.execute(
+            """
+            SELECT *
+            FROM research_findings
+            WHERE investigation_id = ?
+            ORDER BY created_at ASC, id ASC
+            """,
+            (investigation_id,)
+        ).fetchall()
+
+        return [dict(row) for row in results]
+
+    finally:
+        connection.close()
 
 def link_finding_source(
     finding_id,
@@ -429,11 +482,39 @@ def save_document_chunk(
                 processing_status
             )
             VALUES (?, ?, ?, ?, ?)
+
             ON CONFLICT (source_id, chunk_index)
             DO UPDATE SET
-                content = excluded.content,
-                summary = excluded.summary,
-                processing_status = excluded.processing_status
+                summary = CASE
+                    WHEN research_document_chunks.content
+                         IS NOT excluded.content
+                    THEN excluded.summary
+                    WHEN excluded.summary IS NOT NULL
+                    THEN excluded.summary
+                    ELSE research_document_chunks.summary
+                END,
+
+                processing_status = CASE
+                    WHEN research_document_chunks.content
+                         IS NOT excluded.content
+                    THEN CASE
+                        WHEN excluded.processing_status = 'failed'
+                        THEN 'failed'
+                        WHEN excluded.summary IS NULL
+                        THEN 'pending'
+                        ELSE excluded.processing_status
+                    END
+
+                    WHEN excluded.summary IS NOT NULL
+                    THEN excluded.processing_status
+
+                    WHEN excluded.processing_status = 'failed'
+                    THEN 'failed'
+
+                    ELSE research_document_chunks.processing_status
+                END,
+
+                content = excluded.content
             """,
             (
                 source_id,

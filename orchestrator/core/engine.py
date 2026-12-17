@@ -1,7 +1,8 @@
 class AutomationEngine:
 
-    def __init__(self, channels):
+    def __init__(self, channels, agents):
         self.channels = channels
+        self.agents = agents
         self.running = False
 
     def start(self):
@@ -14,6 +15,8 @@ class AutomationEngine:
         for channel_id, channel in self.channels.items():
             status = "ACTIVO" if channel["enabled"] else "INACTIVO"
             print(f"Canal {channel['name']}: {status}")
+
+        print(f"Agentes registrados: {len(self.agents)}")
 
     def stop(self):
         self.running = False
