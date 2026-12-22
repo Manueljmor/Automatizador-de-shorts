@@ -399,9 +399,9 @@ class ResearchAgent:
         return {
             "summary_id": summary_id,
             "investigation_id": investigation_id,
-            "status": "completed"
+            "status": "completed",
+            "content": summary.strip()
         }
-
     def build_chunk_summary_prompt(self, source, chunk):
 
         if not chunk["content"]:

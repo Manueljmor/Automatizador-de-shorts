@@ -158,7 +158,7 @@ def update_investigation_script(investigation_id, script):
         cursor = connection.execute(
             """
             UPDATE investigations
-            SET script = ?
+            SET script = ?, script_status = 'awaiting_approval'
             WHERE id = ?
             """,
             (script, investigation_id)
@@ -170,6 +170,52 @@ def update_investigation_script(investigation_id, script):
 
     finally:
         connection.close()
+
+def approve_investigation_script(investigation_id):
+    connection = get_connection()
+
+    try:
+        cursor = connection.execute(
+            """
+            UPDATE investigations
+            SET script_status = 'script_approved'
+            WHERE id = ?
+              AND status = 'completed'
+              AND script IS NOT NULL
+              AND TRIM(script) != ''
+              AND script_status = 'awaiting_approval'
+            """,
+            (investigation_id,)
+        )
+
+        connection.commit()
+
+        return cursor.rowcount > 0
+
+    finally:
+        connection.close()
+
+def get_investigation_script(investigation_id):
+    connection = get_connection()
+
+    try:
+        result = connection.execute(
+            """
+            SELECT script
+            FROM investigations
+            WHERE id = ?
+            """,
+            (investigation_id,)
+        ).fetchone()
+
+        if result is None:
+            return None
+
+        return result["script"]
+
+    finally:
+        connection.close()
+
 
 def save_research_source(investigation_id, source, extraction_status="completed"):
 
