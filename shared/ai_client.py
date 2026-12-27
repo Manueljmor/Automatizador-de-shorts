@@ -32,7 +32,7 @@ class AIClient:
     WINDOW_SECONDS = 60
     MIN_INTERVAL = 2
 
-    REQUEST_TIMEOUT = 120.0
+    REQUEST_TIMEOUT = 60.0
 
     def __init__(self):
         api_key = os.getenv("NVIDIA_API_KEY")

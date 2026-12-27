@@ -166,6 +166,24 @@ def initialize_database():
             )
         """)
 
+        connection.execute("""
+            CREATE UNIQUE INDEX IF NOT EXISTS
+            idx_document_summary_unique
+            ON research_document_summaries(
+                investigation_id,
+                source_id
+            )
+            WHERE summary_type = 'document'
+        """)
+
+        connection.execute("""
+            CREATE UNIQUE INDEX IF NOT EXISTS
+            idx_investigation_summary_unique
+            ON research_document_summaries(
+                investigation_id
+            )
+            WHERE summary_type = 'investigation'
+        """)
         connection.commit()
 
     finally:

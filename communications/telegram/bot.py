@@ -1,4 +1,11 @@
+import re
+import html
 import asyncio
+import sys
+from telegram.constants import ParseMode
+from pathlib import Path
+
+sys.path.insert(0, str(Path("/opt")))
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import (
@@ -6,7 +13,14 @@ from telegram.ext import (
     CallbackQueryHandler,
     CommandHandler,
     ContextTypes,
+    MessageHandler,
+    filters,
 )
+from asistente.config.settings import load_settings
+from asistente.ai.client import AIClient
+from asistente.core.assistant import Assistant
+from asistente.database.repository import MemoryRepository
+from asistente.memory.manager import MemoryManager
 
 from communications.telegram.config import load_telegram_config
 from orchestrator.core import (
@@ -28,6 +42,81 @@ def is_authorized(
 
     allowed_user_id = context.application.bot_data["allowed_user_id"]
     return user.id == allowed_user_id
+
+def markdown_to_telegram_html(text: str) -> str:
+    """Convierte Markdown básico a HTML compatible con Telegram."""
+
+    # Recuperar marcadores Markdown escapados.
+    text = re.sub(r"\\([\\*_`])", r"\1", text)
+
+    placeholders = {}
+
+    def protect(value: str) -> str:
+        key = f"MARKDOWNPLACEHOLDER{len(placeholders)}END"
+        placeholders[key] = value
+        return key
+
+    # Bloques de código.
+    def replace_code_block(match):
+        code = html.escape(match.group(1).strip("\n"))
+        return protect(f"<pre>{code}</pre>")
+
+    text = re.sub(
+        r"```(?:[a-zA-Z0-9_+-]+)?\s*\n(.*?)```",
+        replace_code_block,
+        text,
+        flags=re.DOTALL,
+    )
+
+    # Código en línea.
+    def replace_inline_code(match):
+        code = html.escape(match.group(1))
+        return protect(f"<code>{code}</code>")
+
+    text = re.sub(r"`([^`\n]+)`", replace_inline_code, text)
+
+    # Escapar HTML para evitar etiquetas inválidas.
+    text = html.escape(text)
+
+    # Encabezados Markdown.
+    text = re.sub(
+        r"(?m)^#{1,6}\s+(.+)$",
+        r"<b>\1</b>",
+        text,
+    )
+
+    # Negrita.
+    text = re.sub(
+        r"\*\*(.+?)\*\*",
+        r"<b>\1</b>",
+        text,
+    )
+
+    # Cursiva.
+    text = re.sub(
+        r"(?<!\*)\*([^*\n]+?)\*(?!\*)",
+        r"<i>\1</i>",
+        text,
+    )
+
+    text = re.sub(
+        r"(?<!_)_([^_\n]+?)_(?!_)",
+        r"<i>\1</i>",
+        text,
+    )
+
+    # Viñetas.
+    text = re.sub(
+        r"(?m)^[ \t]*[-+*][ \t]+",
+        "• ",
+        text,
+    )
+
+    # Recuperar código protegido.
+    for key, value in placeholders.items():
+        text = text.replace(key, value)
+
+    return text
 
 def split_telegram_text(text: str, limit: int = 3500) -> list[str]:
     """Divide un texto largo en mensajes compatibles con Telegram."""
@@ -75,6 +164,115 @@ async def start_command(
         reply_markup=InlineKeyboardMarkup(keyboard),
     )
 
+async def assistant_command(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+) -> None:
+    if not is_authorized(update, context):
+        await update.effective_message.reply_text(
+            "Acceso no autorizado."
+        )
+        return
+
+    assistant = context.application.bot_data["assistant"]
+
+    context.user_data["assistant_mode"] = True
+    context.user_data["assistant_session_id"] = assistant.default_session_id
+
+    await update.effective_message.reply_text(
+        "Asistente personal activado.\n\n"
+        "Puedes escribirme directamente. "
+        "Utiliza /shorts para volver al Automatizador."
+    )
+
+
+async def new_conversation_command(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+) -> None:
+    if not is_authorized(update, context):
+        await update.effective_message.reply_text(
+            "Acceso no autorizado."
+        )
+        return
+
+    assistant = context.application.bot_data["assistant"]
+
+    session_id = assistant.create_session()
+
+    context.user_data["assistant_session_id"] = session_id
+    context.user_data["assistant_mode"] = True
+
+    await update.effective_message.reply_text(
+        "Conversación reiniciada correctamente.\n"
+        "Puedes empezar a hablar conmigo desde cero."
+    )
+
+async def shorts_command(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+) -> None:
+    if not is_authorized(update, context):
+        await update.effective_message.reply_text(
+            "Acceso no autorizado."
+        )
+        return
+
+    context.user_data["assistant_mode"] = False
+    await start_command(update, context)
+
+
+async def assistant_message(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+) -> None:
+    if not is_authorized(update, context):
+        return
+
+    if not context.user_data.get("assistant_mode"):
+        return
+
+    message = update.effective_message
+
+    if message is None or not message.text:
+        return
+
+    assistant = context.application.bot_data["assistant"]
+    session_id = context.user_data.get("assistant_session_id")
+
+    if not session_id:
+        await message.reply_text(
+            "No se ha encontrado tu sesión. "
+            "Utiliza /asistente para iniciar una nueva."
+        )
+        return
+
+    await message.chat.send_action("typing")
+
+    try:
+        response = await asyncio.to_thread(
+            assistant.respond,
+            message.text,
+            session_id,
+        )
+    except Exception as error:
+        print(
+            "ERROR ASISTENTE TELEGRAM: "
+            f"{type(error).__name__}: {error}"
+        )
+        await message.reply_text(
+            "No he podido generar una respuesta. "
+            "Inténtalo de nuevo."
+        )
+        return
+
+    for chunk in split_telegram_text(response):
+        formatted_chunk = markdown_to_telegram_html(chunk)
+
+        await message.reply_text(
+            formatted_chunk,
+            parse_mode=ParseMode.HTML,
+        )
 
 async def choose_topic_callback(
     update: Update,
@@ -478,6 +676,16 @@ async def approve_script_callback(
 def run_bot() -> None:
     config = load_telegram_config()
 
+    assistant_settings = load_settings()
+    ai_client = AIClient(assistant_settings)
+    memory_repository = MemoryRepository(assistant_settings.database_path)
+    memory_manager = MemoryManager(memory_repository)
+    assistant = Assistant(
+        ai_client,
+        memory_manager,
+        session_repository=memory_repository,
+    )
+
     application = (
         Application.builder()
         .token(config["token"])
@@ -486,7 +694,18 @@ def run_bot() -> None:
 
     application.bot_data["allowed_user_id"] = config["allowed_user_id"]
 
-    application.add_handler(CommandHandler("start", start_command))
+    application.bot_data["assistant"] = assistant
+
+    application.add_handler(
+    CommandHandler("nueva", new_conversation_command)
+    )
+    application.add_handler(
+    CommandHandler("asistente", assistant_command)
+    )
+
+    application.add_handler(
+    CommandHandler("shorts", shorts_command)
+    )
 
     application.add_handler(
         CallbackQueryHandler(
@@ -523,9 +742,19 @@ def run_bot() -> None:
         )
     )
 
-    print("Bot de Telegram iniciado.")
-    application.run_polling()
+    application.add_handler(
+        MessageHandler(
+            filters.TEXT & ~filters.COMMAND,
+            assistant_message,
+        )
+    )
 
+    print("Bot de Telegram iniciado.")
+
+    try:
+        application.run_polling()
+    finally:
+        ai_client.close()
 
 if __name__ == "__main__":
     run_bot()

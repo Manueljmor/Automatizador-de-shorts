@@ -683,27 +683,59 @@ def save_document_summary(
                 "Un resumen de investigación no debe tener fuente individual."
             )
 
-        result = connection.execute(
-            """
-            INSERT INTO research_document_summaries (
-                investigation_id,
-                source_id,
-                summary_type,
-                content
+        if summary_type == "document":
+            result = connection.execute(
+                """
+                INSERT INTO research_document_summaries (
+                    investigation_id,
+                    source_id,
+                    summary_type,
+                    content
+                )
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT (investigation_id, source_id)
+                WHERE summary_type = 'document'
+                DO UPDATE SET
+                    content = excluded.content,
+                    created_at = CURRENT_TIMESTAMP
+                RETURNING id
+                """,
+                (
+                    investigation_id,
+                    source_id,
+                    summary_type,
+                    content.strip()
+                )
             )
-            VALUES (?, ?, ?, ?)
-            """,
-            (
-                investigation_id,
-                source_id,
-                summary_type,
-                content.strip()
+        else:
+            result = connection.execute(
+                """
+                INSERT INTO research_document_summaries (
+                    investigation_id,
+                    source_id,
+                    summary_type,
+                    content
+                )
+                VALUES (?, NULL, ?, ?)
+                ON CONFLICT (investigation_id)
+                WHERE summary_type = 'investigation'
+                DO UPDATE SET
+                    content = excluded.content,
+                    created_at = CURRENT_TIMESTAMP
+                RETURNING id
+                """,
+                (
+                    investigation_id,
+                    summary_type,
+                    content.strip()
+                )
             )
-        )
+
+        summary_id = result.fetchone()["id"]
 
         connection.commit()
 
-        return result.lastrowid
+        return summary_id
 
     finally:
         connection.close()

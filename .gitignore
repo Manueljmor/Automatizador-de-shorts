@@ -22,3 +22,8 @@ backups/
 
 # Sistema
 .DS_Store
+
+# Copias de seguridad
+*.bak
+*.bak-*
+*.pre-*.bak
